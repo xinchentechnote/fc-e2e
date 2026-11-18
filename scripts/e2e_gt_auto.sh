@@ -122,7 +122,7 @@ CFG
         --config   "$E2E_DIR/e2e/gtauto/$gt_conf" \
         --report   "$WORK/gtauto-report-$tag.json" || RC=$?
 
-    # 停机确定性：TERM -> 2s 宽限 -> KILL（counter 热线程为忙轮询设计，必须确保退出）
+    # 优雅停机：SIGTERM → 逐级排空（WAL 刷盘 + 运行总结）；2s 宽限后 KILL 兜底
     kill "$APP_PID" 2>/dev/null || true
     for _ in $(seq 1 20); do
         kill -0 "$APP_PID" 2>/dev/null || break
