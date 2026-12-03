@@ -19,6 +19,16 @@
 
 隐含契约：受理确认先行、回报序号连续分配、OrdType/ClOrdID 双市场映射。
 
+验收分三阶段（`scripts/e2e_gt_auto.sh` 一次跑完）：
+
+1. **单市场回归**：沪 / 深各起一个 counter-app 进程（嵌套节单节配置），各跑本市场
+   两个用例——单市场部署形态的回归保障；
+2. **双市场**：单 counter-app 进程 + 两根网关线程同时接 SSE/SZSE 模拟器，沪深用例
+   合并为 `fcounter_dual_test_case.csv` 单轮交错执行（`fcounter_dual_szse_68/67`
+   为合并执行顺序下的 SeqNum/ExecID 期望）——验收单进程双市场（账本统一、按市场
+   路由）。注意不做「两轮编排」：tgw 监听重启会让柜台网关断线，in-flight 申报
+   丢失是 README 明示的未实现缺口，验收不依赖它。
+
 ## 布局
 
 | 路径 | 内容 |

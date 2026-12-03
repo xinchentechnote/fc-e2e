@@ -1,7 +1,12 @@
 #!/bin/sh
-# gt-auto × fbsdk × fcounter 全链路自动化验收（沪 + 深两市场）
+# gt-auto × fbsdk × fcounter 全链路自动化验收
 #
-# 拓扑（每市场一轮）：
+# 阶段一（单市场回归）：沪 / 深各起一个 counter-app 进程（嵌套节单节配置），
+#                       各跑本市场用例——单市场部署形态的回归保障；
+# 阶段二（双市场）：    单 counter-app 进程 + 两根网关线程同时接 SSE/SZSE，
+#                       沪深用例先后打同一活进程——账本统一、按市场路由的验收。
+#
+# 拓扑：
 #   gt-auto fbsdk 模拟器(真实 Go SDK, cgo) --> fcounter ingress
 #   fcounter counter-gw-sse/szse ---------> gt-auto 交易所侧（会话自动应答）
 #
@@ -9,8 +14,8 @@
 #   沪：SDK 发单 -> 交易所收单校验 -> 交易所回受理确认+成交 -> SDK 逐字段校验；撤单拒绝
 #   深：同构（SZSE 二进制协议，字段映射独立）
 #
-# 前置：本仓与 ../fcounter、../fbsdk 同级检出；Rust + Go 工具链；
-#       私有仓 git 凭证（fcounter 构建经 git tag 拉取 fcp / fbsdk）。
+# 前置：本仓与 ../fcounter、../fbsdk 同级检出；gt-auto 二进制三选一（见下）；
+#       Rust + Go 工具链；私有仓 git 凭证（fcounter 构建经 git tag 拉取 fcp / fbsdk）。
 # gt-auto 二进制来源三选一（优先级从高到低，脚本自动择一）：
 #   GT_AUTO_BIN   显式指定的预编译二进制
 #   GT_AUTO_DIR   gt-auto 检出（默认 ../gt-auto），现场构建
@@ -44,6 +49,7 @@ else
     GT_AUTO_BIN=$(command -v gt-auto-fcounter 2>/dev/null || true)
     [ -n "$GT_AUTO_BIN" ] || { echo "找不到 gt-auto：无同级检出（默认 ${GT_AUTO_DIR}，可用 GT_AUTO_DIR 覆盖），PATH 中也无 gt-auto-fcounter——先 scripts/install_gt_auto.sh 安装，或以 GT_AUTO_BIN 指定二进制" >&2; exit 1; }
 fi
+
 E2E_DIR=$PWD  # 用例由本仓维护（e2e/gtauto/）；子壳 cd 后 PWD 会变
 WORK=$(mktemp -d /tmp/fcounter-gtauto.XXXXXX)
 trap 'kill ${APP_PID:-0} 2>/dev/null || true; [ -n "${E2E_KEEP:-}" ] || rm -rf "$WORK"' EXIT
@@ -85,18 +91,55 @@ else
     echo "=== 3/4 使用预编译 gt-auto：${GT_AUTO_BIN}（跳过构建）==="
 fi
 
-# run_market <标签> <交易所 sse|szse> <gt-auto 监听口> <gt-auto 配置> <用例>
+# start_counter <tag> <conf 文件>：后台拉起并等待就绪；日志按 tag 分文件（互不覆盖）
+start_counter() {
+    tag=$1
+    "$FCOUNTER_DIR/target/release/counter-app" --config "$2" \
+        >"$WORK/counter-$tag.out" 2>"$WORK/counter-$tag.err" &
+    APP_PID=$!
+    for _ in $(seq 1 50); do
+        grep -q "M4 启动" "$WORK/counter-$tag.out" 2>/dev/null && return 0
+        if ! kill -0 "$APP_PID" 2>/dev/null; then
+            echo "counter 启动即退出（fail-fast），stderr 末尾：" >&2
+            tail -n 5 "$WORK/counter-$tag.err" >&2
+            return 1
+        fi
+        sleep 0.1
+    done
+    echo "counter 5s 内未就绪" >&2
+    return 1
+}
+
+# stop_counter：TERM 优雅停机（等排空），2s 后 KILL 兜底
+stop_counter() {
+    kill "$APP_PID" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+        kill -0 "$APP_PID" 2>/dev/null || break
+        sleep 0.1
+    done
+    kill -9 "$APP_PID" 2>/dev/null || true
+    wait "$APP_PID" 2>/dev/null || true
+}
+
+# run_gt <toml> <case csv> <报告名>：对活进程执行一套用例
+run_gt() {
+    "$GT_AUTO_BIN" \
+        --casePath "$E2E_DIR/e2e/gtauto/$2" \
+        --config   "$E2E_DIR/e2e/gtauto/$1" \
+        --report   "$WORK/$3"
+}
+
+# run_market <tag> <exch> <gt 端口>：单市场回归（阶段一）
 run_market() {
-    tag=$1; exch=$2; gt_port=$3; gt_conf=$4; gt_case=$5
-    echo "--- [$tag] 启动柜台（gw=${exch}）---"
+    tag=$1; exch=$2; gt_port=$3
+    echo "--- [$tag] 单市场回归（gw=${exch}，独立进程）---"
     cat > "$WORK/counter-$tag.conf" <<CFG
 [app]
 duration_ms = 0
 [ingress]
 bind = 127.0.0.1:19401
 bindings = 1:1:A123456789
-[gw]
-exchange = $exch
+[gw.$exch]
 addr = 127.0.0.1:$gt_port
 account = 10002
 biz_pbu = 00001
@@ -108,43 +151,69 @@ securities = 600519:100:100:18700000:15300000:0
 path = $WORK/counter-$tag.wal
 CFG
 
-    "$FCOUNTER_DIR/target/release/counter-app" --config "$WORK/counter-$tag.conf" \
-        >"$WORK/counter-$tag.out" 2>"$WORK/counter-$tag.err" &
-    APP_PID=$!
-    for _ in $(seq 1 50); do
-        grep -q "M4 启动" "$WORK/counter-$tag.out" 2>/dev/null && break
-        sleep 0.1
-    done
-
+    start_counter "$tag" "$WORK/counter-$tag.conf" || return 1
     RC=0
-    "$GT_AUTO_BIN" \
-        --casePath "$E2E_DIR/e2e/gtauto/$gt_case" \
-        --config   "$E2E_DIR/e2e/gtauto/$gt_conf" \
-        --report   "$WORK/gtauto-report-$tag.json" || RC=$?
-
-    # 优雅停机：SIGTERM → 逐级排空（WAL 刷盘 + 运行总结）；2s 宽限后 KILL 兜底
-    kill "$APP_PID" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-        kill -0 "$APP_PID" 2>/dev/null || break
-        sleep 0.1
-    done
-    kill -9 "$APP_PID" 2>/dev/null || true
-    wait "$APP_PID" 2>/dev/null || true
+    case $exch in
+        szse) run_gt gw-auto-fcounter-szse.toml fcounter_szse_test_case.csv "report-$tag.json" || RC=$? ;;
+        *)    run_gt gw-auto-fcounter.toml      fcounter_test_case.csv     "report-$tag.json" || RC=$? ;;
+    esac
+    stop_counter
 
     if [ "$RC" != "0" ]; then
-        echo "[$tag] 失败；柜台日志：$WORK/counter-$tag.err；报告：$WORK/gtauto-report-$tag.json" >&2
+        echo "[$tag] 失败；柜台日志：$WORK/counter-$tag.err；报告：$WORK/report-$tag.json" >&2
         return 1
     fi
     echo "[$tag] 验收通过"
 }
 
-echo "=== 4/4 两市场验收 ==="
+# run_dual：双市场（阶段二）——单进程 + 两根网关线程，沪深用例合并为单轮执行。
+# 注意：必须单轮——gt-auto 两轮之间 tgw 监听重启会让柜台网关断线，in-flight
+# 申报会随断线丢失（重连后的交易所同步是 README 明示的未实现缺口）。
+run_dual() {
+    echo "--- [dual] 双市场（单进程 + gw-sse/gw-szse）---"
+    cat > "$WORK/counter-dual.conf" <<CFG
+[app]
+duration_ms = 0
+[ingress]
+bind = 127.0.0.1:19401
+bindings = 1:1:A123456789
+[gw.sse]
+addr = 127.0.0.1:19301
+account = 10002
+biz_pbu = 00001
+heart_bt_int = 30
+[gw.szse]
+addr = 127.0.0.1:19302
+account = 10002
+biz_pbu = 00001
+heart_bt_int = 30
+[core]
+initial_cash = 1000000000000
+securities = 600519:100:100:18700000:15300000:0
+[wal]
+path = $WORK/counter-dual.wal
+CFG
+
+    start_counter dual "$WORK/counter-dual.conf" || return 1
+    RC=0
+    run_gt gw-auto-fcounter-dual.toml fcounter_dual_test_case.csv "report-dual.json" || RC=1
+    stop_counter
+
+    if [ "$RC" != "0" ]; then
+        echo "[dual] 失败；柜台日志：$WORK/counter-dual.err；报告：$WORK/report-dual.json" >&2
+        return 1
+    fi
+    echo "[dual] 验收通过（单进程沪深同时在线，4 用例单轮交错执行）"
+}
+
+echo "=== 4/4 验收（阶段一单市场回归 + 阶段二双市场）==="
 TOTAL=0
-run_market sse  sse  19301 gw-auto-fcounter.toml      fcounter_test_case.csv      || TOTAL=1
-run_market szse szse 19302 gw-auto-fcounter-szse.toml fcounter_szse_test_case.csv || TOTAL=1
+run_market sse  sse  19301 || TOTAL=1
+run_market szse szse 19302 || TOTAL=1
+run_dual || TOTAL=1
 
 if [ "$TOTAL" = "0" ]; then
-    echo "GT-AUTO 全链路验收（沪+深）：PASS"
+    echo "GT-AUTO 全链路验收（单市场回归 + 双市场）：PASS"
 else
     echo "GT-AUTO 全链路验收：FAIL" >&2
 fi
