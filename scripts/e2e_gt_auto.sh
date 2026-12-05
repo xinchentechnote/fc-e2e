@@ -133,20 +133,26 @@ run_gt() {
 run_market() {
     tag=$1; exch=$2; gt_port=$3
     echo "--- [$tag] 单市场回归（gw=${exch}，独立进程）---"
+    # 标的与资金对齐 fin-test-dataset/stock：沪 600000 浦发（ACC001 1000 万）、
+    # 深 300750 宁德（ACC002 500 万）
+    case $exch in
+        szse) SECURITY=300750; INIT_CASH=50000000000;  GW_ACCOUNT=ACC002; BINDING="1:2:ACC002" ;;
+        *)    SECURITY=600000; INIT_CASH=100000000000; GW_ACCOUNT=ACC001; BINDING="1:1:ACC001" ;;
+    esac
     cat > "$WORK/counter-$tag.conf" <<CFG
 [app]
 duration_ms = 0
 [ingress]
 bind = 127.0.0.1:19401
-bindings = 1:1:A123456789
+bindings = $BINDING
 [gw.$exch]
 addr = 127.0.0.1:$gt_port
-account = 10002
+account = $GW_ACCOUNT
 biz_pbu = 00001
 heart_bt_int = 30
 [core]
-initial_cash = 1000000000000
-securities = 600519:100:100:18700000:15300000:0
+initial_cash = $INIT_CASH
+securities = $SECURITY:100:100:9999999999:1:0
 [wal]
 path = $WORK/counter-$tag.wal
 CFG
@@ -176,20 +182,20 @@ run_dual() {
 duration_ms = 0
 [ingress]
 bind = 127.0.0.1:19401
-bindings = 1:1:A123456789
+bindings = 1:1:ACC001,2:2:ACC002
 [gw.sse]
 addr = 127.0.0.1:19301
-account = 10002
+account = ACC001
 biz_pbu = 00001
 heart_bt_int = 30
 [gw.szse]
 addr = 127.0.0.1:19302
-account = 10002
+account = ACC002
 biz_pbu = 00001
 heart_bt_int = 30
 [core]
-initial_cash = 1000000000000
-securities = 600519:100:100:18700000:15300000:0
+initial_cash = 150000000000
+securities = 600000:100:100:9999999999:1:0,300750:100:100:9999999999:1:0
 [wal]
 path = $WORK/counter-dual.wal
 CFG

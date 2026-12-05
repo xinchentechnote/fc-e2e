@@ -19,6 +19,19 @@
 
 隐含契约：受理确认先行、回报序号连续分配、OrdType/ClOrdID 双市场映射。
 
+**标的与账号对齐 [fin-test-dataset](https://github.com/xinchentechnote/fin-test-dataset)**
+（`stock/` v0.2.0）：
+
+| e2e 数据 | 数据集 ID | 值 | 说明 |
+|---|---|---|---|
+| 沪市标的 | STK001 | 600000 浦发银行 | 测试价格 10.15（对齐 STK001 avg_cost） |
+| 深市标的 | STK005 | 300750 宁德时代 | 测试价格 205.60（对齐 STK005 avg_cost；选数字无前导零的样本规避回环歧义） |
+| 沪市账号 | ACC001 | 1000 万 CNY | 单市场沪进程 initial_cash 对齐其 total_balance |
+| 深市账号 | ACC002 | 500 万 CNY | 深进程/dual 绑定 `2:2:ACC002`，资金对齐其 total_balance |
+| 双市场 | ACC001 + ACC002 | 1500 万 CNY | 单账本跨市场 = 两账户合计 |
+
+会员/席位维度（PBU、BranchID、ClearingFirm、SetID）数据集未定义，保持既有测试值。
+
 验收分三阶段（`scripts/e2e_gt_auto.sh` 一次跑完）：
 
 1. **单市场回归**：沪 / 深各起一个 counter-app 进程（嵌套节单节配置），各跑本市场
