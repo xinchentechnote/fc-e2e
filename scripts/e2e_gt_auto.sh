@@ -110,15 +110,27 @@ start_counter() {
     return 1
 }
 
-# stop_counter：TERM 优雅停机（等排空），2s 后 KILL 兜底
+# stop_counter <tag>：SIGTERM 优雅停机，以「走到运行总结」为准断言。
+# 超时未退出即判失败并强杀——不用 KILL 兜底掩盖停机挂死。单市场配置曾因 core 等不到
+# 未配置市场的排空旗而挂死，正是被旧的「TERM → 2s → KILL」掩盖的。
 stop_counter() {
     kill "$APP_PID" 2>/dev/null || true
-    for _ in $(seq 1 20); do
-        kill -0 "$APP_PID" 2>/dev/null || break
+    i=0
+    while kill -0 "$APP_PID" 2>/dev/null && [ "$i" -lt 100 ]; do
         sleep 0.1
+        i=$((i + 1))
     done
-    kill -9 "$APP_PID" 2>/dev/null || true
+    if kill -0 "$APP_PID" 2>/dev/null; then
+        kill -9 "$APP_PID" 2>/dev/null || true
+        wait "$APP_PID" 2>/dev/null || true
+        echo "counter[$1] SIGTERM 后 10s 未退出（停机挂死），已强杀" >&2
+        return 1
+    fi
     wait "$APP_PID" 2>/dev/null || true
+    if ! grep -q "M4 运行总结" "$WORK/counter-$1.err" 2>/dev/null; then
+        echo "counter[$1] 已退出但未走到运行总结，不是优雅停机" >&2
+        return 1
+    fi
 }
 
 # run_gt <toml> <case csv> <报告名>：对活进程执行一套用例
@@ -163,7 +175,7 @@ CFG
         szse) run_gt gw-auto-fcounter-szse.toml fcounter_szse_test_case.csv "report-$tag.json" || RC=$? ;;
         *)    run_gt gw-auto-fcounter.toml      fcounter_test_case.csv     "report-$tag.json" || RC=$? ;;
     esac
-    stop_counter
+    stop_counter "$tag" || RC=1
 
     if [ "$RC" != "0" ]; then
         echo "[$tag] 失败；柜台日志：$WORK/counter-$tag.err；报告：$WORK/report-$tag.json" >&2
@@ -203,7 +215,7 @@ CFG
     start_counter dual "$WORK/counter-dual.conf" || return 1
     RC=0
     run_gt gw-auto-fcounter-dual.toml fcounter_dual_test_case.csv "report-dual.json" || RC=1
-    stop_counter
+    stop_counter dual || RC=1
 
     if [ "$RC" != "0" ]; then
         echo "[dual] 失败；柜台日志：$WORK/counter-dual.err；报告：$WORK/report-dual.json" >&2
