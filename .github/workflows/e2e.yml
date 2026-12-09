@@ -17,36 +17,28 @@ jobs:
       - uses: actions/checkout@v4
 
       # 被测系统与工具链仓检出于工作区内（e2e 步骤经 env 指给脚本）。
-      # 四仓均为私有仓库，XC_READ_TOKEN 为对各仓只读的 fine-grained PAT。
+      # 三仓均已公开，匿名检出即可。
       - uses: actions/checkout@v4
         with:
           repository: xinchentechnote/fcounter
           path: fcounter
-          token: ${{ secrets.XC_READ_TOKEN }}
       - uses: actions/checkout@v4
         with:
           repository: xinchentechnote/fbsdk
           path: fbsdk
-          token: ${{ secrets.XC_READ_TOKEN }}
       - uses: actions/checkout@v4
         with:
           repository: xinchentechnote/gt-auto
           path: gt-auto
-          token: ${{ secrets.XC_READ_TOKEN }}
 
-      # fcounter 构建的 git tag 依赖（私有，匿名拉取 404）：凭证经 insteadOf 注入，
-      # 配套 fcounter .cargo/config.toml 的 git-fetch-with-cli，两者缺一即 404。
-      # 注意默认构建（不内嵌引擎）也需 omni-rt-engine 凭证：提交的 Cargo.lock 为
-      # risk-engine 形态生成（counter-app 条目含 counter-risk-adapter → rt-core），
-      # 冷 ~/.cargo/git/db 下 cargo 按 resolve 全量 fetch，缺 omni 凭证即在构建前失败。
-      - name: 配置私有仓库拉取凭证
+      # fcounter 构建的 git 依赖：fcp / fbsdk 已开源，匿名可拉；omni-rt-engine
+      # 仍私有——Cargo.lock 为 risk-engine 形态生成（含 rt-core 条目），冷
+      # ~/.cargo/git/db 下 cargo 按 resolve 全量 fetch，缺 omni 凭证即构建前失败。
+      # （凭证经 insteadOf 注入，配套 fcounter .cargo/config.toml 的
+      # git-fetch-with-cli，两者缺一即 404。）
+      - name: 配置 omni-rt-engine 拉取凭证
         run: |
-          git config --global url."https://x-access-token:${{ secrets.XC_READ_TOKEN }}@github.com/xinchentechnote/fcp.git".insteadOf "https://github.com/xinchentechnote/fcp.git"
-          git config --global url."https://x-access-token:${{ secrets.XC_READ_TOKEN }}@github.com/xinchentechnote/fbsdk.git".insteadOf "https://github.com/xinchentechnote/fbsdk.git"
           git config --global url."https://x-access-token:${{ secrets.XC_READ_TOKEN }}@github.com/xinchentechnote/omni-rt-engine.git".insteadOf "https://github.com/xinchentechnote/omni-rt-engine.git"
-          # Go 模块拉取的 git URL 不带 .git 后缀（go list-remote https://github.com/
-          # xinchentechnote/fbsdk），上面的 .git 前缀匹配不上——单列一条无后缀的
-          git config --global url."https://x-access-token:${{ secrets.XC_READ_TOKEN }}@github.com/xinchentechnote/fbsdk".insteadOf "https://github.com/xinchentechnote/fbsdk"
 
       - uses: dtolnay/rust-toolchain@1.92
       - uses: actions/setup-go@v5
